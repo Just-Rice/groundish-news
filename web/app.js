@@ -80,16 +80,17 @@ const Data = {
       // Merge stories added in this browser with any the pipeline pinned. They
       // use different id schemes, so dedupe on the query text instead; the local
       // copy wins because it is the fresher search.
-      const mine = Added.all();
+      // The server has already filtered its own stories; the local ones go
+      // through the same filter here, or they'd show up under every search and
+      // in the Blindspots view.
+      const mine = Added.all().filter((s) => matchesFilters(s, params));
       const seen = new Set(mine.map((s) => (s.added_by || "").toLowerCase()));
-      payload.stories = mine.concat(
-        payload.stories.filter((s) => !seen.has((s.added_by || "\u0000").toLowerCase())));
-      payload.total = payload.stories.length;
+      const theirs = payload.stories.filter(
+        (s) => !seen.has((s.added_by || "\u0000").toLowerCase()));
+      payload.total += mine.length - (payload.stories.length - theirs.length);
+      payload.stories = mine.concat(theirs);
       return payload;
     }
-    const q = (params.get("q") || "").trim().toLowerCase();
-    const blindspot = params.get("blindspot") || "";
-    const minOutlets = parseInt(params.get("min_outlets") || "2", 10);
     const sort = params.get("sort") || "rank";
     const limit = parseInt(params.get("limit") || "60", 10);
 
@@ -97,18 +98,7 @@ const Data = {
     const claimed = new Set(mine.map((s) => (s.added_by || "").toLowerCase()));
     let out = mine
       .concat(this.bundle.stories.filter((s) => !claimed.has((s.added_by || "\u0000").toLowerCase())))
-      .filter((s) => {
-      // A story you went looking for is never filtered out for being small.
-      if (!s.added_by && s.outlet_count < minOutlets) return false;
-      if (blindspot === "any" && !s.blindspot) return false;
-      if ((blindspot === "left" || blindspot === "right") && s.blindspot !== blindspot) return false;
-      if (q) {
-        const hay = (s.title + " " + s.summary + " " +
-                     s.articles.map((a) => a.source).join(" ")).toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+      .filter((s) => matchesFilters(s, params));
 
     const keys = {
       rank: (a, b) => b.rank - a.rank,
@@ -136,6 +126,24 @@ const Data = {
     };
   },
 };
+
+/* Mirrors filter_stories() in server.py. Used for the static bundle and for
+   stories added by search, which live in this browser in either mode. */
+function matchesFilters(s, params) {
+  const q = (params.get("q") || "").trim().toLowerCase();
+  const blindspot = params.get("blindspot") || "";
+  const minOutlets = parseInt(params.get("min_outlets") || "2", 10);
+  // A story you went looking for is never filtered out for being small.
+  if (!s.added_by && s.outlet_count < minOutlets) return false;
+  if (blindspot === "any" && !s.blindspot) return false;
+  if ((blindspot === "left" || blindspot === "right") && s.blindspot !== blindspot) return false;
+  if (q) {
+    const hay = (s.title + " " + (s.summary || "") + " " +
+                 (s.articles || []).map((a) => a.source).join(" ")).toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  return true;
+}
 
 /* ------------------------------------------------------------- utilities */
 function ago(iso) {
@@ -314,7 +322,8 @@ const Added = {
 };
 
 function ratedDomains() {
-  const sources = (Data.bundle && Data.bundle.sources) || state.sourceList || [];
+  const sources = (Data.bundle && Data.bundle.sources) ||
+                  (state.sources && state.sources.sources) || [];
   const map = {};
   for (const source of sources) {
     for (const url of source.urls || []) {
@@ -820,9 +829,11 @@ async function renderStories(onlyBlindspots) {
   view.textContent = "";
   view.appendChild(loading("Reading the feeds…"));
 
+  // The filter bar is hidden on the Blindspots view, so none of its values may
+  // apply there — a search left in the box would otherwise empty the list.
   const params = new URLSearchParams({
-    q: $("#q").value,
-    sort: $("#sort").value,
+    q: onlyBlindspots ? "" : $("#q").value,
+    sort: onlyBlindspots ? "rank" : $("#sort").value,
     min_outlets: onlyBlindspots ? "2" : $("#min_outlets").value,
     limit: "60",
   });
@@ -1114,6 +1125,9 @@ function setupAddPanel() {
     status.textContent = "Searching world coverage…";
     result.textContent = "";
     try {
+      // With the API serving, the source registry (needed to rate outlets) only
+      // arrives with the Sources view, so fetch it if that view hasn't been opened.
+      if (!Data.bundle && !state.sources) state.sources = await Data.sources();
       const articles = toArticles(
         await searchNews(query, (text) => { status.textContent = text; }), query);
       if (!articles.length) {

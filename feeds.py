@@ -6,6 +6,7 @@ so repeated runs during development don't hammer anyone's servers.
 """
 import concurrent.futures as futures
 import email.utils
+import gzip
 import hashlib
 import html
 import json
@@ -109,6 +110,11 @@ def fetch_raw(url, max_age=0):
     })
     with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
         data = resp.read()
+        encoding = (resp.headers.get("Content-Encoding") or "").lower()
+    # urllib asks for no compression, but some servers (The Independent) gzip the
+    # feed anyway, which the XML parser then rejects at "line 1, column 0".
+    if encoding == "gzip" or data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
     os.makedirs(CACHE_DIR, exist_ok=True)
     with open(path, "wb") as fh:
         fh.write(data)

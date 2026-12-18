@@ -67,10 +67,18 @@ def _slim(story):
     return out
 
 
+def _int(q, name, default):
+    """A query-string integer, falling back to the default on junk input."""
+    try:
+        return int(q.get(name, [""])[0] or default)
+    except ValueError:
+        return default
+
+
 def filter_stories(stories, q):
     text = (q.get("q", [""])[0] or "").strip().lower()
     blindspot = q.get("blindspot", [""])[0]
-    min_outlets = int(q.get("min_outlets", ["2"])[0] or 2)
+    min_outlets = _int(q, "min_outlets", 2)
     owner = q.get("owner", [""])[0]
     country = q.get("country", [""])[0]
     sort = q.get("sort", ["rank"])[0]
@@ -189,8 +197,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/stories":
             matched = filter_stories(data["stories"], query)
-            limit = int(query.get("limit", ["60"])[0])
-            offset = int(query.get("offset", ["0"])[0])
+            limit = max(0, _int(query, "limit", 60))
+            offset = max(0, _int(query, "offset", 0))
             return self._send(200, {
                 "meta": data["meta"],
                 "total": len(matched),
